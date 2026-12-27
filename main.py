@@ -1,93 +1,61 @@
-import smtplib
-import pandas as pd
-from email.message import EmailMessage
 import os
-import mimetypes
+import smtplib
+import ssl
+from email.message import EmailMessage
+from mimetypes import guess_type
+from pathlib import Path
 
+import pandas as pd
 from dotenv import load_dotenv
-load_dotenv()
 
-SMTP_SERVER = os.getenv("SMTP_SERVER")
-SMTP_PORT = int(os.getenv("SMTP_PORT", 587))
-SENDER_EMAIL = os.getenv("SENDER_EMAIL")
-SENDER_PASSWORD = os.getenv("SENDER_PASSWORD")
-# ------------------------------------
-# ✅ Read Excel File
-# ------------------------------------
-data = pd.read_excel("data.xlsx")  # File same folder mein honi chahiye
 
-# ------------------------------------
-# ✅ Helper Function (Clean Empty Fields)
-# ------------------------------------
-def clean_field(value):
-    if pd.isna(value):
-        return ""
-    return str(value).strip()
+def clean(value):
+    return "" if pd.isna(value) else str(value).strip()
 
-# ------------------------------------
-# ✅ Function to Send Email
-# ------------------------------------
+
+def deliver(message, attachment=""):
+    sender = os.getenv("SENDER_EMAIL")
+    password = os.getenv("SENDER_PASSWORD")
+    host = os.getenv("SMTP_SERVER") or "smtp.gmail.com"
+    port = int(os.getenv("SMTP_PORT") or "587")
+    if not sender or not password or "@" not in message["To"]:
+        raise ValueError("Configure the sender and provide a recipient address")
+    message["From"] = sender
+    if clean(attachment):
+        path = Path(clean(attachment))
+        mime = guess_type(path.name)[0] or "application/octet-stream"
+        main_type, sub_type = mime.split("/", 1)
+        message.add_attachment(path.read_bytes(), maintype=main_type,
+                               subtype=sub_type, filename=path.name)
+    context = ssl.create_default_context()
+    if port == 465:
+        client = smtplib.SMTP_SSL(host, port, context=context, timeout=30)
+    else:
+        client = smtplib.SMTP(host, port, timeout=30)
+    with client as smtp:
+        if port != 465:
+            smtp.starttls(context=context)
+        smtp.login(sender, password)
+        smtp.send_message(message)
+
+
 def send_email(to, cc="", bcc="", subject="", body="", attachment=None):
-    msg = EmailMessage()
-    msg["From"] = SENDER_EMAIL
+    message = EmailMessage()
+    message["To"] = clean(to)
+    for field, value in (("Cc", cc), ("Bcc", bcc), ("Subject", subject)):
+        if clean(value):
+            message[field] = clean(value)
+    message.set_content(clean(body))
+    deliver(message, attachment)
 
-    to = clean_field(to)
-    cc = clean_field(cc)
-    bcc = clean_field(bcc)
-    subject = clean_field(subject)
 
-    if not to:
-        print("⚠️ Skipped: Missing 'To' address.")
-        return
+def main():
+    load_dotenv()
+    data = pd.read_excel(os.getenv("EXCEL_FILE") or "data.xlsx")
+    for _, row in data.iterrows():
+        send_email(row["To"], row.get("CC"), row.get("BCC"),
+                   row.get("Subject"), row.get("Body"), row.get("Attachment"))
 
-    msg["To"] = to
-    if cc:
-        msg["Cc"] = cc
-    if bcc:
-        msg["Bcc"] = bcc
-    msg["Subject"] = subject
-    msg.set_content(str(body))
 
-    # ------------------------------------
-    # ✅ Handle Attachment (if any)
-    # ------------------------------------
-    if attachment and not pd.isna(attachment):
-        attachment_path = str(attachment).strip()
-        if os.path.exists(attachment_path):
-            mime_type, _ = mimetypes.guess_type(attachment_path)
-            main_type, sub_type = (mime_type.split('/', 1)
-                                   if mime_type else ('application', 'octet-stream'))
-            with open(attachment_path, 'rb') as f:
-                msg.add_attachment(
-                    f.read(),
-                    maintype=main_type,
-                    subtype=sub_type,
-                    filename=os.path.basename(attachment_path)
-                )
-        else:
-            print(f"⚠️ Attachment not found: {attachment_path}")
-
-    # ------------------------------------
-    # ✅ Send Email via SMTP
-    # ------------------------------------
-    try:
-        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as smtp:
-            smtp.starttls()
-            smtp.login(SENDER_EMAIL, SENDER_PASSWORD)
-            smtp.send_message(msg)
-            print(f"✅ Email sent successfully to: {to}")
-    except Exception as e:
-        print(f"❌ Failed to send to {to}: {e}")
-
-# ------------------------------------
-# ✅ Loop Through Each Row in Excel
-# ------------------------------------
-for _, row in data.iterrows():
-    send_email(
-        to=row.get("To", ""),
-        cc=row.get("CC", ""),
-        bcc=row.get("BCC", ""),
-        subject=row.get("Subject", ""),
-        body=row.get("Body", ""),
-        attachment=row.get("Attachment", "")
-    )
+if __name__ == "__main__":
+    main()
